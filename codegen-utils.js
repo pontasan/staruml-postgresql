@@ -35,7 +35,7 @@ class CodeWriter {
         this.lines = [];
 
         /** @member {string} indentString */
-        this.indentString = (indentString ? indentString : "    "); // default 4 spaces
+        this.indentString = (indentString === undefined ? "    " : indentString); // default 4 spaces
 
         /** @member {Array.<string>} indentations */
         this.indentations = [];
@@ -67,22 +67,22 @@ class CodeWriter {
         }
     };
 
-  	/**
-  	 * Appends the str to the previous line
-  	 * @param {string} str
-  	 */
-  	write (str) {
-  		if (str) {
-  			var top = '';
-  			if (this.lines.length > 0) {
-  				top = this.lines.pop();
-  			} else {
-  				top = this.indentations.join("");
-  			}
-  			top += str;
-  			this.lines.push(top);
-  		}
-  	}
+    /**
+     * Appends the str to the previous line
+     * @param {string} str
+     */
+    write (str) {
+        if (str) {
+            var top = '';
+            if (this.lines.length > 0) {
+                top = this.lines.pop();
+            } else {
+                top = this.indentations.join("");
+            }
+            top += str;
+            this.lines.push(top);
+        }
+    }
 
     /**
      * Return as all string data
@@ -92,9 +92,9 @@ class CodeWriter {
           return this.lines.join("\n");
     };
 
-  	hasContent () {
-  		return this.lines.length > 0;
-  	}
+    hasContent () {
+        return this.lines.length > 0;
+    }
 }
 
 function tag (name, elem) {
@@ -208,7 +208,7 @@ function asComment(comment) {
 	return escapeCode + "'" + comment + "'";
 }
 
-function enumAsList(enumStr) {
+function enumAsList(enumStr, legacyOutput) {
 	var list = enumStr.split(",");
 	var enumDecl = "";
 	var len = list.length;
@@ -216,7 +216,8 @@ function enumAsList(enumStr) {
 		if (i > 0) {
 			enumDecl += ", ";
 		}
-		enumDecl += "'" + list[i].trim() + "'";
+		const value = list[i].trim();
+		enumDecl += "'" + (legacyOutput ? value : value.replace(/'/g, "''")) + "'";
 	}
 
 	return enumDecl;
@@ -232,3 +233,24 @@ exports.asComment = asComment;
 exports.isValidIdentifier = isValidIdentifier;
 exports.replaceAll = replaceAll;
 exports.enumAsList = enumAsList;
+
+// A change detector shared by QuickJS and the local writer. No model text,
+// filenames or SQL are stored in the export request.
+function fingerprint(text) {
+  let a = 0x811c9dc5
+  let b = 5381
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    a = Math.imul(a ^ c, 16777619)
+    b = Math.imul(b, 33) ^ c
+  }
+  return [text.length, a >>> 0, b >>> 0].join('-')
+}
+
+function sqlFingerprint(files) {
+  return fingerprint(JSON.stringify(Object.keys(files).sort().map(name => [name, files[name]])))
+}
+
+exports.fingerprint = fingerprint
+exports.sqlFingerprint = sqlFingerprint
+exports.sqlRequestKey = 'psqlddl.lastSqlExport'

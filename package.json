@@ -1,11 +1,16 @@
 {
     "name": "cubica.staruml-postgres",
-    "title": "PSQL (PSQL Code Generator) - Custom(2.0.4g) By pontasan",
-    "description": "Generate Postgresql DDL from ERD",
-    "homepage": "https://github.com/adrianandrei-ca/staruml-postgresql",
-    "issues": "https://github.com/adrianandrei-ca/staruml-postgresql/issues",
-    "keywords": ["ddl", "erd", "database", "postgresql"],
-    "version": "2.0.4",
+    "title": "PostgreSQL DDL and TypeScript",
+    "description": "Generate PostgreSQL DDL and TypeScript from StarUML 8 ER diagrams",
+    "homepage": "https://github.com/pontasan/staruml-postgresql",
+    "issues": "https://github.com/pontasan/staruml-postgresql/issues",
+    "keywords": [
+        "ddl",
+        "erd",
+        "database",
+        "postgresql"
+    ],
+    "version": "3.0.0",
     "author": {
         "name": "Adrian Andrei",
         "email": "adrian.andrei.ca@gmail.com",
@@ -13,6 +18,10 @@
     },
     "license": "MIT",
     "engines": {
-        "staruml": ">=3.0.0"
+        "staruml": ">=8.0.0"
+    },
+    "scripts": {
+        "build": "node build.js",
+        "test": "node --test test/*.test.js"
     }
 }

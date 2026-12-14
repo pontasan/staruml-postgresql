@@ -1,23 +1,62 @@
-# Postgresql DDL Extension for StarUML 2
+# PostgreSQL DDL and TypeScript for StarUML 8
 
-This extension for [StarUML](http://staruml.io) support to generate DDL (Data Definition Language) from PostgreSQL. Install this extension from Extension Manager of StarUML.
+Generate PostgreSQL DDL from ERD models. Entities owned directly by a data model also produce TypeScript entities, value objects, converters and DAOs.
 
-## Usage
+## Install
 
-1. Click the menu (`Tools > Postgresql Model Generation > Generate DDL...`)
-2. Select a directory where the generated code will be deployed
-3. Save the ERD model if changes were perfomed during code generation.
+Extract the entire extension folder under the [StarUML user extensions directory](https://docs.staruml.io/developing-extensions/getting-started/). On macOS the resulting entry point should be `~/Library/Application Support/StarUML/extensions/user/staruml-postgresql/main.js`. Move any previous copy of this extension outside that directory before installing. Restart StarUML 8. The ZIP includes a ready-to-run `main.js`.
 
-If you want to change the generation options please follow the steps below.
-1. Click the menu (`Tools > Postgresql Model Generation > Configure...`)
-2. From `Preferences/Postgresql DDL` tab set your preferences and close
-3. Follow the spteps above to re-generate with the new preferences.
+## Export SQL files on macOS
+
+1. Save the project in StarUML 8. To use corrected SQL, open **Tools → PostgreSQL DDL → Configure...** and clear **Match 2.0.4g output**. See the compatibility notes below.
+2. Double-click `Export.command` in the installed extension. Select the saved MDJ and a dedicated output directory. Matching SQL files are replaced. Node.js 20+ must be on PATH.
+3. Select **Export SQL now** for a one-time export. To export repeatedly, select **Tools** and keep the Terminal window open.
+4. In Tools mode, save edits and choose **Tools → PostgreSQL DDL → Generate DDL files**. Check Terminal for the saved file count and directory or any error. Press Ctrl+C there to stop. **Preview SQL...** displays individual files without writing.
+
+Only `.sql` files are written in these modes. Use the CLI below for combined TypeScript and SQL export.
+
+## Compatibility with 2.0.4g
+
+The default **Match 2.0.4g output** setting reproduces the old files, including defects. Review them before deployment. The old defaults emit `undefined` in database locale clauses. Multiple diagrams can repeat foreign keys. Collection converters use the parent key. **For keyless tables the old DAO can update or delete every row.** Never run unchecked generated SQL or DAOs.
+
+Clear **Match 2.0.4g output** in Preferences for corrected output. The same option is available as `{legacyOutput: false}` in the export command. This fixes the locale, scopes references per diagram, uses the referenced collection key and omits unsafe keyless row operations. TypeScript guidance below describes this corrected mode.
+
+To compare your own model, put one previous export in a dedicated folder. Run `node export.js project.mdj old-output --verify` with the same generation preferences. This read-only comparison checks relative filenames and every byte, including hidden files. Any difference exits with an error. The test hashes in `test/legacy-sha256.json` were collected with the unmodified extension at commit `7a44dd38eec53d6c3a5a0a29557d87255662032b` on StarUML 7.0.0.
+
+## Command line
+
+[StarUML 8 extensions cannot access files or file dialogs](https://docs.staruml.io/developing-extensions/scripting-api/#limitations). The local helper uses the [StarUML CLI](https://docs.staruml.io/user-guide/cli-command-line-interface/#ejs) and the installed extension. Set `STARUML_CLI` to the executable if it differs from `/Applications/StarUML8.app/Contents/MacOS/StarUML` on macOS or `staruml` on PATH elsewhere. No npm packages are needed.
+
+Run from the extension folder. CLI writes stop on existing files unless you append `--overwrite`.
+
+```sh
+# One-time SQL export
+node export.js samples/employee_department.mdj ./sql --sql-only
+# Wait for Generate DDL files on this model, replacing matching SQL files
+node export.js samples/shop.mdj ./sql-shop --watch --overwrite
+# SQL and TypeScript
+node export.js samples/shop.mdj ./shop
+# Compare with an existing export
+node export.js samples/shop.mdj ./old-shop --verify
+```
+
+Tools mode reads the local StarUML preferences file while the helper runs. The menu writes a timestamp and checksums for the selected project path and generated SQL to `psqlddl.lastSqlExport`. It stores no SQL or project text in that marker. The helper accepts paths only from its launch arguments. It ignores old requests and other projects. Unsaved edits that change the SQL cause a mismatch, so save before exporting. No network service or clipboard is used. The helper never executes SQL.
+
+In the Script Console, `app.commands.execute('psqlddl:sql')` returns just SQL. `app.commands.execute('psqlddl:export', {foreignKeyConstraint: false})` returns all outputs. Legacy calls that pass a destination path to `psqlddl:generate` must use the helper to write the files.
+
+## TypeScript output
+
+See [shop.mdj](samples/shop.mdj) for an example. Each entity directly under a data model generates files in `entity/`, `vo/`, `converter/` and `dao/`. The combined `<model>_ddl.sql` drops and recreates tables. Diagram-owned entities produce diagram SQL only.
+
+Use TypeScript identifiers for entity and column names. The templates target the existing application layout (`@/lib/...`, `pg`, `sql-template-strings` and application utility classes). They use model names for DAO queries. SQL tag overrides apply to DDL. Types without a known TypeScript mapping are emitted as `unknown`. For collection properties, set a tag such as `ref#[Contact]` with value `contacts` and define a primary key on the referenced entity. A single reference uses `ref#Contact`. DAOs omit update and delete when no primary or unique key identifies a row, and omit update when no column is updatable.
+
+## Development
+
+Edit `extension.js`, `generator.js` or `codegen-utils.js`, then run `npm run build` and `npm test`. Keep the generated `main.js` with the extension. The tests run without a StarUML session. To verify against StarUML itself, install the built extension and run both sample commands above in fresh output directories. Expect 10 files for the employee model and 17 for the shop model, including hidden files.
 
 ## Generation rules
 
-Belows are the rules to convert from ERD elements to DDL.
-
-All entities and columns are converted to create table statements as follow:
+The generator uses the following ERD elements.
 
 + `Project`: provides the database name, either derived from its name or through the `database` tag. If the tag is not present one will be created with the actual name.
 + `Data Model`: part of a `Project`, it gives the schema where all member tables will be created. The schema name is provided by the `schema` tag, default value being `public` if none is defined.
@@ -28,8 +67,8 @@ All entities and columns are converted to create table statements as follow:
 ### Index and constraints creation
 - primary key: each column marked as primary key will be part of the primary key constraint.
 - foreign key: each column marked as foreign key will have its own index
-- unique constraint: the columns marked as unique will be part of the table's unique contraint. With this version only one unique contraint is generated per table.
-- reference constraints: for a foreign key column with the reference field populated, a reference contraint will be created.
+- unique constraint: the columns marked as unique will be part of the table's unique constraint. With this version only one unique constraint is generated per table.
+- reference constraints: for a foreign key column with the reference field populated, a reference constraint will be created.
 
 ### Type mapping
 The integer columns with length `-1` will be mapped to the equivalent serial type. For instance `BIGINT` with length `-1` will be mapped to `BIGSERIAL`.
@@ -58,7 +97,7 @@ The integer columns with length `-1` will be mapped to the equivalent serial typ
 |TIMESTAMP|timestamp without time zone| length is not used|
 |POINT|point||
 |POLYGON|polygon||
-| enum | [table]_[column] type | enumeration type named with the provided pattern | 
+| enum | [table]_[column] type | enumeration type named with the provided pattern |
 
 ### Generated files name pattern
 
@@ -80,20 +119,20 @@ Once files are generated or changed, you have to deploy or re-deploy them into y
 * Note: if you choose to have reference constraints please deploy the file accordingly.
 
 #### Initial deployment.
-It is assumed that the DDL is generated for the first time. The files should be deployed in the following oder:
+It is assumed that the DDL is generated for the first time. The files should be deployed in the following order.
 - deploy the database creation file, for instance from the `psql` prompt: `\i db_create.sql`
 - deploy the schema creation files, `\i schema_create.sql`
 - for each data model deploy the table file or files.
 
 #### Remove the tables.
-Tables should be removed if model changes are performed to them. Identify the specific data model or diagram where the table are and run the specific script ending with `_drop.sql`.
+Tables should be removed if model changes are made to them. Identify the specific data model or diagram where the table are and run the specific script ending with `_drop.sql`.
 
 #### Clean up the database.
 Run `db_drop.sql`.
 
 ### User tags
 
-It is possible to assist with the code generation through custom tags with specific names. The code generation will normally use the model names to generate the SQL ones but that can be overriden.
+It is possible to assist with the code generation through custom tags with specific names. The code generation will normally use the model names to generate the SQL ones but that can be overridden.
 
 | Tag | Level | Description |
 | --- | --- | --- |
@@ -108,7 +147,7 @@ It is possible to assist with the code generation through custom tags with speci
 | `default` | `Column` | Gives the default column value. The string value is taken as is so user needs to be aware of specific database syntax |
 | `enum` | `Column` | Gives the column comma separated enumeration elements |
 
-- Note: name normalization consists in replacing the space characters with underscores and converting to lower case.
+- Spaces in model names become underscores. Database, schema and SQL file names are lowercased. Table and column names keep their case in the generated text.
 
 The override tags are used to separate the high level model from the physical model. The model table name may be user/business friendly but the generated one may follow specific constraints that can be hard to follow at the high level.
 For example, the `User` table can be problematic in a real schema as `User` is a keyword but it makes perfect sense while building the model; the database name for this table may end up being `cex_people_usr`.
@@ -116,7 +155,7 @@ For example, the `User` table can be problematic in a real schema as `User` is a
 ## Enumeration types
 
 Postgresql supports enumeration for column value and the plugin allows the user to define them using the `enum` custom tag. The user can declare the column type as `enum` and then add the custom `enum` tag on the column.
-The `value` text field should have the list of possible values. The plugin will subsequently create a dedicated enumration type with the name pattern `table_column`.
+The `value` text field should have the list of possible values. The plugin will subsequently create a dedicated enumeration type with the name pattern `table_column`.
 
 In order to facilitate the usage of enumeration values, an implicit character varying conversion cast is created; as such the user can use the enumeration values as strings without an explicit casting.
 
@@ -144,4 +183,3 @@ Any contributions are welcome. If you find a bug or have a suggestion, please po
 
 By default the entities when dropped into the diagram view are added in the model as diagram siblings. They can be manually moved into the diagram manually to achieve a similar structure with the sample included.
 However the generator accommodates for both cases.
- 

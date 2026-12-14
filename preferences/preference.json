@@ -1,15 +1,21 @@
 {
   "id": "psqlddl",
-  "name": "Postgresql DDL",
+  "name": "PostgreSQL DDL",
   "schema": {
     "psqlddl.gen": {
-      "text": "Postgresql DDL Generation",
+      "text": "PostgreSQL DDL Generation",
       "type": "section"
+    },
+    "psqlddl.gen.legacyOutput": {
+      "text": "Match 2.0.4g output",
+      "description": "Preserve old output including known SQL and DAO defects. Disable for corrected output.",
+      "type": "check",
+      "default": true
     },
     "psqlddl.gen.owner": {
       "text": "Owner name",
-      "description": "Postgresql objects owner name",
-      "type": "String",
+      "description": "PostgreSQL objects owner name",
+      "type": "string",
       "default": "postgres"
     },
     "psqlddl.gen.tablespace": {
@@ -24,7 +30,6 @@
       "type": "dropdown",
       "options": [
         { "value": "BIG5", "text": "Big Five - Traditional Chinese" },
-        { "value": "EUC_KR", "text": "Extended UNIX Code-KR - Korean" },
         { "value": "EUC_KR", "text": "Extended UNIX Code-KR - Korean" },
         { "value": "EUC_TW", "text": "Extended UNIX Code-TW - Traditional Chinese, Taiwanese" },
         { "value": "LATIN10", "text": "ISO 8859-16, ASRO SR 14111 - Romanian" },
@@ -48,7 +53,7 @@
       "default": "default"
     },
     "psqlddl.gen.foreignKeyConstraint": {
-      "text": "Generate Foregin Key Constraints",
+      "text": "Generate Foreign Key Constraints",
       "description": "Generate Foreign Key constraint when reference field is populated.",
       "type": "check",
       "default": true

@@ -1,0 +1,132 @@
+{
+  "_type": "Project",
+  "_id": "p",
+  "name": "CRM Demo",
+  "ownedElements": [
+    {
+      "_type": "ERDDataModel",
+      "_id": "dm",
+      "name": "Shop",
+      "_parent": {
+        "$ref": "p"
+      },
+      "ownedElements": [
+        {
+          "_type": "ERDEntity",
+          "_id": "e",
+          "name": "Customer",
+          "_parent": {
+            "$ref": "dm"
+          },
+          "columns": [
+            {
+              "_type": "ERDColumn",
+              "_id": "c",
+              "name": "id",
+              "_parent": {
+                "$ref": "e"
+              },
+              "type": "BIGINT",
+              "length": "-1",
+              "primaryKey": true
+            },
+            {
+              "_type": "ERDColumn",
+              "_id": "s",
+              "name": "title",
+              "_parent": {
+                "$ref": "e"
+              },
+              "type": "VARCHAR",
+              "length": "32"
+            }
+          ],
+          "tags": [
+            {
+              "_type": "Tag",
+              "_id": "seq",
+              "_parent": {
+                "$ref": "e"
+              },
+              "name": "sequence#customer_seq",
+              "kind": "string",
+              "value": "CREATE SEQUENCE customer_seq"
+            },
+            {
+              "_type": "Tag",
+              "_id": "index",
+              "_parent": {
+                "$ref": "e"
+              },
+              "name": "index#customer_title",
+              "kind": "string",
+              "value": "CREATE INDEX customer_title ON Customer (title)"
+            },
+            {
+              "_type": "Tag",
+              "_id": "con",
+              "_parent": {
+                "$ref": "e"
+              },
+              "name": "constraint",
+              "kind": "string",
+              "value": "CONSTRAINT positive_id CHECK (id > 0)"
+            },
+            {
+              "_type": "Tag",
+              "_id": "ref",
+              "_parent": {
+                "$ref": "e"
+              },
+              "name": "ref#[Contact]",
+              "kind": "string",
+              "value": "contacts"
+            }
+          ]
+        },
+        {
+          "_type": "ERDEntity",
+          "_id": "e2",
+          "name": "Contact",
+          "_parent": {
+            "$ref": "dm"
+          },
+          "columns": [
+            {
+              "_type": "ERDColumn",
+              "_id": "id2",
+              "name": "contactId",
+              "type": "BIGINT",
+              "primaryKey": true,
+              "_parent": {
+                "$ref": "e2"
+              }
+            },
+            {
+              "_type": "ERDColumn",
+              "_id": "parent",
+              "name": "customerId",
+              "type": "BIGINT",
+              "foreignKey": true,
+              "referenceTo": {
+                "$ref": "c"
+              },
+              "_parent": {
+                "$ref": "e2"
+              }
+            },
+            {
+              "_type": "ERDColumn",
+              "_id": "v",
+              "name": "version",
+              "type": "BIGINT",
+              "_parent": {
+                "$ref": "e2"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

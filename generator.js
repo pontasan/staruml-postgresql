@@ -21,25 +21,23 @@
 *
 */
 
-const fs = require('fs')
-const codegen = require('./codegen-utils')
-
 class DDLGenerator {
-	/**
-	 * DDL Generator
-	 * @constructor
-	 *
-	 * @param {type.Repository} baseModel
-	 * @param {string} basePath generated files and directories to be placed
-	 */
-	constructor(baseModel, basePath) {
-		/** @member {type.Model} */
-		this.baseModel = baseModel;
-
-		/** @member {string} */
-		this.basePath = basePath;
+	constructor(legacyOutput) {
+		this.legacyOutput = legacyOutput;
+		this.files = Object.create(null);
 	}
 
+	addFile(name, content) {
+		if (!this.legacyOutput && name in this.files) {
+			throw new Error("Multiple outputs named " + name);
+		}
+		this.files[name] = content;
+	}
+
+	addTypeScript(directory, name, writer) {
+		this.files[directory + "/.gitignore"] = "*.ts\n.gitignore";
+		this.addFile(directory + "/" + name + ".ts", writer.getData());
+	}
 
 	/**
 	 * Return Indent String based on options
@@ -47,15 +45,7 @@ class DDLGenerator {
 	 * @return {string}
 	 */
 	getIndentString(options) {
-		if (options.useTab) {
-			return "\t";
-		} else {
-			var i, len, indent = [];
-			for (i = 0, len = options.indentSpaces; i < len; i++) {
-				indent.push(" ");
-			}
-			return indent.join("");
-		}
+		return options.useTab ? "\t" : " ".repeat(this.legacyOutput && !options.indentSpaces ? 4 : options.indentSpaces);
 	};
 
 	/**
@@ -76,7 +66,8 @@ class DDLGenerator {
 
 	dataType(elem, options) {
 		var varLenFunc = function (elem, options) {
-			return elem.length.length ? "(" + elem.length + ")" : "";
+			const hasLength = options.legacyOutput ? elem.length.length : elem.length && elem.length !== "0";
+			return hasLength ? "(" + elem.length + ")" : "";
 		}
 		var noLenFunc = function (elem, options) {
 			return "";
@@ -135,10 +126,10 @@ class DDLGenerator {
 	 * @param {Object} options
 	 * @return {String}
 	 */
-	columnDeclaration(columnName, elem, comments, defaultValue, options) {
+	columnDeclaration(columnName, elem, comments, defaultValue, options, enumType) {
 		var self = this;
 		var line = columnName;
-		var _type = self.dataType(elem, options);
+		var _type = enumType || self.dataType(elem, options);
 		line += " " + _type;
 		if (elem.primaryKey || !elem.nullable) {
 			line += " NOT NULL";
@@ -152,9 +143,6 @@ class DDLGenerator {
 				col: columnName,
 				doc: codegen.asComment(documentation)
 			});
-		}
-		if (typeof (elem.is_enum) !== 'undefined') {
-			elem.type = 'enum';
 		}
 		return line;
 	};
@@ -170,12 +158,13 @@ class DDLGenerator {
 		var self = this,
 			idxCols = self.getIndexColumns(elem);
 
-		var idxDef = [];
+		const idxDef = new Map();
 		idxCols.forEach(function (col) {
 			var idxTags = codegen.tagsByValue('index', col);
 			var colName = self.columnName(col, options);
 			idxTags.forEach(function (tag) {
-				idxDef.push({
+				if (!idxDef.has(tag.name)) idxDef.set(tag.name, []);
+				idxDef.get(tag.name).push({
 					column: colName,
 					idxName: tag.name,
 					seq: tag.number,
@@ -184,8 +173,12 @@ class DDLGenerator {
 			});
 		});
 
-		idxDef = idxDef.reduce((acc, idx) => { (acc[idx.idxName] = (acc[idx.idxName] || [])).push(idx); return acc; }, []);
-		idxDef.forEach(function (o) {
+		// v2.0.4g iterated an array keyed by tag name, so only array indices were emitted.
+		const groups = options.legacyOutput
+			? [...idxDef.keys()].filter(k => /^(0|[1-9][0-9]*)$/.test(k) && +k < 4294967295)
+				.sort((a, b) => a - b).map(k => idxDef.get(k))
+			: idxDef;
+		groups.forEach(function (o) {
 			var cols = [];
 			// sort the index columns by seq
 			o.sort((i1, i2) => (i1.seq > i2.seq ? 1 : (i1.seq < i2.seq ? -1 : 0)))
@@ -216,9 +209,8 @@ class DDLGenerator {
 			dbName = codegen.replaceAll(elem.name, ' ', '_');
 		}
 		if (!codegen.isValidIdentifier(dbName)) {
-			app.toast.error("Table name is not valid: " + dbName
-				+ ", please edit the table tag for " + elem.name);
-			return '';
+			if (options.legacyOutput) { app.toast.error("Invalid table name: " + dbName); return ""; }
+			throw new Error("Invalid table name: " + dbName + ". Set the table tag on " + elem.name);
 		}
 		return dbName;
 	}
@@ -233,9 +225,8 @@ class DDLGenerator {
 			dbName = codegen.replaceAll(elem.name, ' ', '_');
 		}
 		if (!codegen.isValidIdentifier(dbName)) {
-			app.toast.error("Column name is not valid: " + dbName
-				+ ", please edit the column tag for " + elem.name);
-			return '';
+			if (options.legacyOutput) { app.toast.error("Invalid column name: " + dbName); return ""; }
+			throw new Error("Invalid column name: " + dbName + ". Set the column tag on " + elem.name);
 		}
 		return dbName;
 	}
@@ -269,7 +260,8 @@ class DDLGenerator {
 		var tableName = prefix + self.tableName(elem, options);
 		var table = schemaName + "." + tableName
 
-		// create enums
+		// Keep temporary SQL types out of the live model and its undo history.
+		const enumTypes = new Map();
 		elem.columns.forEach(function (col) {
 			var _type = self.dataType(col, options);
 			if (_type && _type.toLowerCase() === "enum") {
@@ -277,12 +269,11 @@ class DDLGenerator {
 				if (enums) {
 					var column = self.columnName(col, options);
 					var typeName = table + "_" + column;
-					var enumDecl = codegen.enumAsList(enums);
+					var enumDecl = codegen.enumAsList(enums, options.legacyOutput);
 
 					codeWriter.writeLine("CREATE TYPE " + typeName + " AS ENUM(" + enumDecl + ");\n");
 					codeWriter.writeLine("CREATE CAST (CHARACTER VARYING AS " + typeName + ") WITH INOUT AS IMPLICIT;\n");
-					col.type = typeName;
-					col.is_enum = 1;
+					enumTypes.set(col._id, typeName);
 					drop_enums.push("DROP TYPE " + typeName + " CASCADE;");
 				}
 			}
@@ -335,7 +326,7 @@ class DDLGenerator {
 
 			var defaultValue = self.columnDefault(col, options);
 			column && lines.push(self.columnDeclaration(column, col, comments,
-				defaultValue, options));
+				defaultValue, options, enumTypes.get(col._id)));
 		});
 
 		// Primary Keys
@@ -436,68 +427,49 @@ class DDLGenerator {
 		(!documentation && comments.length == 0) || codeWriter.writeLine();
 	};
 
-	generateDatabase(elem, path, options) {
-		if (elem instanceof type.Project) {
-			var tag = codegen.tag('database', elem);
-			var dbName = '';
-			if (tag) {
-				dbName = tag.value;
-			}
-			if (!dbName) {
-				dbName = codegen.replaceAll(elem.name, ' ', '_');
-			}
-			if (!tag && !codegen.isValidIdentifier(elem.name)) {
-				codegen.addStringTag('database', elem, dbName.toLowerCase());
-			}
-			if (!tag) {
-				codegen.addStringTag('database', elem, dbName.toLowerCase());
-			}
-			if (!codegen.isValidIdentifier(dbName)) {
-				app.toast.warning("Database name is not valid: " + dbName
-					+ ", please edit the database tag for " + elem.name);
-				return false;
-			}
-			var codeWriter = new codegen.CodeWriter(this.getIndentString(options));
-			codeWriter.writeLine("-- Database: " + elem.name);
-			codeWriter.writeLine("-- Author: " + elem.author);
-			codeWriter.writeLine('CREATE DATABASE ' + dbName.toLowerCase());
-			codeWriter.indent();
-			codeWriter.writeLine("WITH OWNER = " + options.owner);
-			codeWriter.indent();
-			codeWriter.writeLine("ENCODING = '" + options.encoding + "'");
-			codeWriter.writeLine("TABLESPACE = " + options.tablespace);
-
-			var collation = options.dbCollation;
-			if (collation !== 'default') {
-				codeWriter.writeLine("LC_COLLATE = '" + collation + "'");
-				codeWriter.writeLine("LC_CTYPE = '" + collation + "'");
-			}
-			codeWriter.writeLine("CONNECTION LIMIT = -1;");
-			codeWriter.outdent();
-			codeWriter.outdent();
-			var documentation = elem.documentation;
-			if (!!documentation) {
-				codeWriter.writeLine();
-				codeWriter.writeLine("COMMENT ON DATABASE " + dbName.toLowerCase());
-				codeWriter.indent();
-				codeWriter.writeLine("IS " + codegen.asComment(documentation) + ";");
-			}
-
-			var file = path + "/db_create.sql";
-			fs.writeFileSync(file, codeWriter.getData());
-
-			codeWriter = new codegen.CodeWriter(this.getIndentString(options));
-			codeWriter.writeLine('DROP DATABASE ' + dbName.toLowerCase() + ";");
-
-			file = path + "/db_drop.sql";
-			fs.writeFileSync(file, codeWriter.getData());
-
-			return true;
-		} else {
-			app.toast.error("No project found, database DDL generator expects a main project");
-			return false;
+	generateDatabase(elem, options) {
+		const tag = codegen.tag('database', elem);
+		const dbName = (tag && tag.value) || codegen.replaceAll(elem.name, ' ', '_');
+		if (!codegen.isValidIdentifier(dbName)) {
+			if (options.legacyOutput) { app.toast.warning("Invalid database name: " + dbName); return dbName.toLowerCase(); }
+			throw new Error("Invalid database name: " + dbName + ". Set the database tag.");
 		}
+		var codeWriter = new codegen.CodeWriter(this.getIndentString(options));
+		codeWriter.writeLine("-- Database: " + elem.name);
+		codeWriter.writeLine("-- Author: " + elem.author);
+		codeWriter.writeLine('CREATE DATABASE ' + dbName.toLowerCase());
+		codeWriter.indent();
+		codeWriter.writeLine("WITH OWNER = " + options.owner);
+		codeWriter.indent();
+		codeWriter.writeLine("ENCODING = '" + options.encoding + "'");
+		codeWriter.writeLine("TABLESPACE = " + options.tablespace);
+
+		// The old UI supplied collation but the generator read dbCollation.
+		var collation = options.legacyOutput ? options.dbCollation : options.collation;
+		if (collation !== 'default') {
+			codeWriter.writeLine("LC_COLLATE = '" + collation + "'");
+			codeWriter.writeLine("LC_CTYPE = '" + collation + "'");
+		}
+		codeWriter.writeLine("CONNECTION LIMIT = -1;");
+		codeWriter.outdent();
+		codeWriter.outdent();
+		var documentation = elem.documentation;
+		if (!!documentation) {
+			codeWriter.writeLine();
+			codeWriter.writeLine("COMMENT ON DATABASE " + dbName.toLowerCase());
+			codeWriter.indent();
+			codeWriter.writeLine("IS " + codegen.asComment(documentation) + ";");
+		}
+
+		this.addFile("db_create.sql", codeWriter.getData());
+
+		codeWriter = new codegen.CodeWriter(this.getIndentString(options));
+		codeWriter.writeLine('DROP DATABASE ' + dbName.toLowerCase() + ";");
+
+		this.addFile("db_drop.sql", codeWriter.getData());
+		return dbName.toLowerCase();
 	}
+
 
 	schemaName(elem, options) {
 		if (elem instanceof type.ERDDiagram) {
@@ -510,12 +482,13 @@ class DDLGenerator {
 		if (!dbName) {
 			dbName = 'public';
 		} else if (!codegen.isValidIdentifier(dbName)) {
-			app.toast.warning("Schema name not valid: " + dbName);
+			if (options.legacyOutput) { app.toast.warning("Invalid schema name: " + dbName); return dbName; }
+			throw new Error("Invalid schema name: " + dbName);
 		}
 		return dbName;
 	}
 
-	generateSchema(elem, path, options) {
+	generateSchema(elem, options) {
 		var codeWriter = new codegen.CodeWriter(this.getIndentString(options));
 		var dropWriter = new codegen.CodeWriter(this.getIndentString(options));
 		var schemas = [];
@@ -525,11 +498,13 @@ class DDLGenerator {
 
 				var schemaName = self.schemaName(e, options).toLowerCase();
 				var dataModelName = codegen.replaceAll(e.name, ' ', '_').toLowerCase();
-				self.generateTables(e, path, options, schemaName, dataModelName);
-				self.generateEntity(e, path, options, schemaName, dataModelName);
-				self.generateVO(e, path, options, schemaName, dataModelName);
-				self.generateConverter(e, path, options, schemaName, dataModelName);
-				self.generateDao(e, path, options, schemaName, dataModelName);
+				self.generateTables(e, options, schemaName, dataModelName);
+				if (!options.sqlOnly) {
+					self.generateEntity(e, options);
+					self.generateVO(e, options);
+					self.generateConverter(e, options);
+					self.generateDao(e, options);
+				}
 				if (schemaName !== 'public' && schemas.indexOf(schemaName) == -1) {
 					schemas.push(schemaName);
 					codeWriter.writeLine("-- Schema for: " + e.name);
@@ -550,341 +525,68 @@ class DDLGenerator {
 			}
 		});
 		if (codeWriter.hasContent()) {
-			var file = path + "/schema_create.sql";
-			fs.writeFileSync(file, codeWriter.getData());
-			file = path + "/schema_drop.sql";
-			fs.writeFileSync(file, dropWriter.getData());
+			this.addFile("schema_create.sql", codeWriter.getData());
+			this.addFile("schema_drop.sql", dropWriter.getData());
 		}
 
 		return true;
 	}
 
+	// Keep entity, VO and converter mappings together. User-defined SQL types
+	// have no known JS representation until the consuming application defines it.
 	convertType(column, voFlag) {
-		let typeName = '???';
-		const columnName = column.name.toLowerCase();
-
-		switch (column.type.toUpperCase()) {
+		const typeName = column.type.toUpperCase();
+		if (this.legacyOutput && ['FLOAT', 'ENUM', 'TIME', 'BIT', 'CIDR', 'INET', 'DATETIME', 'TIMESTAMPTZ',
+			'BINARY', 'VARBINARY', 'BLOB', 'BYTEA'].includes(typeName)) return '???';
+		switch (typeName) {
 			case 'BIGINT':
-				typeName = voFlag && !(column.primaryKey || column.foreignKey) &&
-					columnName !== 'version' && columnName !== 'createuser' && columnName !== 'updateuser' ? 'string' : 'number';
-				break;
-			case 'DECIMAL':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'INTEGER':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'INT':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'INT2':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'INT4':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'DOUBLE':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'FLOAT4':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'FLOAT8':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'NUMERIC':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'REAL':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'SMALLINT':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'SMALLSERIAL':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'SERIAL':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'BIGSERIAL':
-				typeName = voFlag ? 'string' : 'number';
-				break;
-			case 'BOOLEAN':
-				typeName = 'boolean';
-				break;
-			case 'BOOL':
-				typeName = 'boolean';
-				break;
-			case 'TEXT':
-				typeName = 'string';
-				break;
-			case 'VARCHAR':
-				typeName = 'string';
-				break;
-			case 'CHAR':
-				typeName = 'string';
-				break;
-			case 'CHARACTER':
-				typeName = 'string';
-				break;
-			case 'DATE':
-				typeName = voFlag ? 'string' : 'Date';
-				break;
-			case 'TIMESTAMP':
-				typeName = voFlag ? 'string' : 'Date';
-				break;
+				if (column.primaryKey || column.foreignKey ||
+					['version', 'createuser', 'updateuser'].includes(column.name.toLowerCase())) {
+					return 'number';
+				}
+				return voFlag ? 'string' : 'number';
+			case 'DECIMAL': case 'NUMERIC': case 'INTEGER': case 'INT':
+			case 'INT2': case 'INT4': case 'DOUBLE': case 'FLOAT': case 'FLOAT4':
+			case 'FLOAT8': case 'REAL': case 'SMALLINT':
+			case 'SMALLSERIAL': case 'SERIAL': case 'BIGSERIAL':
+				return voFlag ? 'string' : 'number';
+			case 'BOOLEAN': case 'BOOL':
+				return 'boolean';
+			case 'ENUM': case 'TEXT': case 'VARCHAR': case 'CHAR': case 'CHARACTER':
+			case 'TIME': case 'BIT': case 'CIDR': case 'INET':
+				return 'string';
+			case 'DATE': case 'DATETIME': case 'TIMESTAMPTZ': case 'TIMESTAMP':
+				return voFlag ? 'string' : 'Date';
+			case 'BINARY': case 'VARBINARY': case 'BLOB': case 'BYTEA':
+				return 'Uint8Array';
+			default:
+				return this.legacyOutput ? '???' : 'unknown';
 		}
-		return typeName;
 	}
 
 	initialValueByType(column, voFlag) {
-		let emptyValue = '???';
-		const columnName = column.name.toLowerCase();
-
-		switch (column.type.toUpperCase()) {
-			case 'BIGINT':
-				emptyValue = voFlag && !(column.primaryKey || column.foreignKey) &&
-					columnName !== 'version' && columnName !== 'createuser' && columnName !== 'updateuser' ? "''" : '0';
-				break;
-			case 'DECIMAL':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'INTEGER':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'INT':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'INT2':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'INT4':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'DOUBLE':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'FLOAT4':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'FLOAT8':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'NUMERIC':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'REAL':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'SMALLINT':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'SMALLSERIAL':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'SERIAL':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'BIGSERIAL':
-				emptyValue = voFlag ? "''" : '0';
-				break;
-			case 'BOOLEAN':
-				emptyValue = 'false';
-				break;
-			case 'BOOL':
-				emptyValue = 'false';
-				break;
-			case 'TEXT':
-				emptyValue = "''";
-				break;
-			case 'VARCHAR':
-				emptyValue = "''";
-				break;
-			case 'CHAR':
-				emptyValue = "''";
-				break;
-			case 'CHARACTER':
-				emptyValue = "''";
-				break;
-			case 'DATE':
-				emptyValue = voFlag ? "''" : '';
-				break;
-			case 'TIMESTAMP':
-				emptyValue = voFlag ? "''" : '';
-				break;
+		switch (this.convertType(column, voFlag)) {
+			case '???': return '???';
+			case 'number': return '0';
+			case 'string': return "''";
+			case 'boolean': return 'false';
+			case 'Uint8Array': return 'new Uint8Array(0)';
+			case 'Date': case 'unknown': return 'undefined';
 		}
-		return emptyValue;
 	}
 
 	getConvertCode(column, toVOFlag) {
-		const result = {
-			left: '',
-			right: ''
-		};
-
-		const columnName = column.name.toLowerCase();
-
-		switch (column.type.toUpperCase()) {
-			case 'BIGINT':
-				if (column.primaryKey || column.foreignKey ||
-					columnName === 'version' || columnName === 'createuser' || columnName === 'updateuser'
-				) {
-					// NOP
-				} else if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'DECIMAL':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'INTEGER':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'INT':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'INT2':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'INT4':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'DOUBLE':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'FLOAT4':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'FLOAT8':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'NUMERIC':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'REAL':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'SMALLINT':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'SMALLSERIAL':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'SERIAL':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'BIGSERIAL':
-				if (toVOFlag) {
-					result.left = 'NumberUtils.formatNumber(';
-					result.right = ')';
-				} else {
-					result.left = 'NumberUtils.parseNumber(';
-					result.right = column.nullable ? ')' : ', 0)';
-				}
-				break;
-			case 'DATE':
-				if (toVOFlag) {
-					result.left = 'DateUtils.formatDate(';
-					result.right = ')';
-				} else {
-					result.left = 'DateUtils.parseDate(';
-					result.right = ')';
-				}
-				break;
-			case 'TIMESTAMP':
-				if (toVOFlag) {
-					result.left = 'DateUtils.formatTime(';
-					result.right = ')';
-				} else {
-					result.left = 'DateUtils.parseTime(';
-					result.right = ')';
-				}
-				break;
+		const entityType = this.convertType(column, false);
+		if (entityType === 'number' && this.convertType(column, true) === 'string') {
+			return toVOFlag
+				? { left: 'NumberUtils.formatNumber(', right: ')' }
+				: { left: 'NumberUtils.parseNumber(', right: column.nullable ? ')' : ', 0)' };
 		}
-		return result;
+		if (entityType === 'Date') {
+			const suffix = column.type.toUpperCase() === 'DATE' ? 'Date' : 'Time';
+			return { left: 'DateUtils.' + (toVOFlag ? 'format' : 'parse') + suffix + '(', right: ')' };
+		}
+		return { left: '', right: '' };
 	}
 
 	toCamelCase(src) {
@@ -895,7 +597,7 @@ class DDLGenerator {
 		return src.charAt(0).toUpperCase() + src.slice(1);
 	}
 
-	generateEntity(elem, path, options, schema, dataModelName) {
+	generateEntity(elem, options) {
 		var self = this;
 		for (const diagram of elem.ownedElements) {
 			if (!(diagram instanceof type.ERDEntity)) {
@@ -951,14 +653,7 @@ class DDLGenerator {
 				let isOptionalField = column.primaryKey || (!hasPrimaryKey && column.unique) || column.foreignKey || column.nullable
 				let typeName = self.convertType(column, false);
 
-				switch (column.type.toUpperCase()) {
-					case 'DATE':
-						isOptionalField = true;
-						break;
-					case 'TIMESTAMP':
-						isOptionalField = true;
-						break;
-				}
+				if (self.convertType(column, false) === 'Date') isOptionalField = true;
 
 				entityWriter.writeLine(`        ${column.name}${isOptionalField ? '?' : ''}: ${typeName}${i !== diagram.columns.length - 1 || diagram.columns.length !== 0 ? ',' : ''}`);
 			}
@@ -985,14 +680,7 @@ class DDLGenerator {
 				let isOptionalField = column.primaryKey || (!hasPrimaryKey && column.unique) || column.foreignKey || column.nullable
 				let emptyValue = self.initialValueByType(column, false);
 
-				switch (column.type.toUpperCase()) {
-					case 'DATE':
-						isOptionalField = true;
-						break;
-					case 'TIMESTAMP':
-						isOptionalField = true;
-						break;
-				}
+				if (self.convertType(column, false) === 'Date') isOptionalField = true;
 
 				if (isOptionalField) {
 					continue;
@@ -1019,18 +707,11 @@ class DDLGenerator {
 
 			entityWriter.writeLine(`}`);
 
-			if (!fs.existsSync(`${path}/entity/`)) {
-				fs.mkdirSync(`${path}/entity/`);
-			}
-
-			fs.writeFileSync(`${path}/entity/.gitignore`, '*.ts\n.gitignore');
-
-			var file = `${path}/entity/${diagram.name}.ts`;
-			fs.writeFileSync(file, entityWriter.getData());
+			this.addTypeScript("entity", diagram.name, entityWriter);
 		}
 	}
 
-	generateVO(elem, path, options, schema, dataModelName) {
+	generateVO(elem, options) {
 		var self = this;
 		for (const diagram of elem.ownedElements) {
 			if (!(diagram instanceof type.ERDEntity)) {
@@ -1136,18 +817,11 @@ class DDLGenerator {
 
 			entityWriter.writeLine(`}`);
 
-			if (!fs.existsSync(`${path}/vo/`)) {
-				fs.mkdirSync(`${path}/vo/`);
-			}
-
-			fs.writeFileSync(`${path}/vo/.gitignore`, '*.ts\n.gitignore');
-
-			var file = `${path}/vo/${diagram.name}.ts`;
-			fs.writeFileSync(file, entityWriter.getData());
+			this.addTypeScript("vo", diagram.name, entityWriter);
 		}
 	}
 
-	generateConverter(elem, path, options, schema, dataModelName) {
+	generateConverter(elem, options) {
 		var self = this;
 
 		const pkMapByEntityName = new Map();
@@ -1274,35 +948,23 @@ class DDLGenerator {
 				for (let i = 0; i < refList.length; i++) {
 					const ref = refList[i];
 					if (ref.isArray) {
-						let srcKey = '???';
-						let destKey = '???';
-						let codeForOnRemove = '???';
-
-						if (pkMapByEntityName.has(diagram.name.toLowerCase())) {
-							const pkFields = pkMapByEntityName.get(diagram.name.toLowerCase());
-
-							if (pkFields.length === 1) {
-								srcKey = `srcRow.${pkFields[0]}`;
-								destKey = `destRow.${pkFields[0]}`;
-								codeForOnRemove = `item.${pkFields[0]} !== destRow.${pkFields[0]})`;
-							} else if (pkFields.length > 1) {
-								srcKey = '';
-								destKey = '';
-								codeForOnRemove = '';
-
-								for (let k = 0; k < pkFields.length; k++) {
-									srcKey = k === 0 ? `srcRow.${pkFields[k]}` : `${srcKey}srcRow.${pkFields[k]}`;
-									destKey = k === 0 ? `destRow.${pkFields[k]}` : `${destKey}destRow.${pkFields[k]}`;
-									codeForOnRemove = k === 0 ? `item.${pkFields[k]} !== destRow.${pkFields[k]}` : `${codeForOnRemove}item.${pkFields[k]} !== destRow.${pkFields[k]}`;
-									if (k !== pkFields.length - 1) {
-										srcKey += '_';
-										destKey += '_';
-										codeForOnRemove += ' && ';
-									}
-									codeForOnRemove += ')';
-								}
-							}
+						const keyOwner = options.legacyOutput ? diagram.name : ref.entityName;
+						const keys = pkMapByEntityName.get(keyOwner.toLowerCase());
+						if (!options.legacyOutput && (!keys || !keys.length)) {
+							throw new Error("Collection " + ref.field + " needs a primary key on " + ref.entityName);
 						}
+						const rowKey = row => {
+							if (!keys.length) return '???';
+							const parts = keys.map(key => row + "." + key);
+							if (keys.length === 1 || options.legacyOutput) return parts.join("_");
+							return "JSON.stringify([" + parts.join(", ") + "])";
+						};
+						const srcKey = rowKey("srcRow");
+						const destKey = rowKey("destRow");
+						const checks = keys.map(key => "item." + key + " !== destRow." + key);
+						const codeForOnRemove = options.legacyOutput
+							? checks.map((check, i) => check + (i < checks.length - 1 ? ' && ' : '') + ')').join('') || '???'
+							: checks.join(" || ") + ")";
 
 						writer.writeLine(`        dest.remove${self.toCamelCase(ref.field)} = []`)
 						writer.writeLine(`        CollectionUtils.applyArray({`);
@@ -1336,18 +998,11 @@ class DDLGenerator {
 
 			writer.writeLine(`}`);
 
-			if (!fs.existsSync(`${path}/converter/`)) {
-				fs.mkdirSync(`${path}/converter/`);
-			}
-
-			fs.writeFileSync(`${path}/converter/.gitignore`, '*.ts\n.gitignore');
-
-			var file = `${path}/converter/${diagram.name}.ts`;
-			fs.writeFileSync(file, writer.getData());
+			this.addTypeScript("converter", diagram.name, writer);
 		}
 	}
 
-	generateDao(elem, path, options, schema, dataModelName) {
+	generateDao(elem, options) {
 		var self = this;
 		for (const diagram of elem.ownedElements) {
 			if (!(diagram instanceof type.ERDEntity)) {
@@ -1537,124 +1192,70 @@ class DDLGenerator {
 			daoWriter.writeLine(`    }`);
 			daoWriter.writeLine(``);
 
-			// UPDATE
-			daoWriter.writeLine(`    export async function update(client: ClientBase, entity: ${diagram.name}.Type): Promise<number> {`);
-			daoWriter.writeLine(`        const qres = await client.query(SQL\``);
-			daoWriter.writeLine(`            UPDATE`);
-			daoWriter.writeLine(`                ${diagram.name}`);
-			daoWriter.writeLine(`            SET`);
+			const keys = hasPrimaryKey ? pkColumns : uniqueColumns;
+			const updates = diagram.columns.filter(column =>
+				!column.primaryKey && (hasPrimaryKey || !column.unique) &&
+				!['creation', 'createuser'].includes(column.name.toLowerCase()));
+			const writeWhere = () => {
+				if (keys.length) daoWriter.writeLine(`            WHERE`);
+				const predicates = keys.map(column => `${diagram.name}.${column.name} = \${entity.${column.name}}`);
+				if (hasVersion) predicates.push(`${diagram.name}.version = \${entity.version}`);
+				if (predicates.length) daoWriter.writeLine("                " + predicates.join(" AND\n                "));
+				daoWriter.writeLine(`        \`)`);
+				daoWriter.writeLine(`        return qres.rowCount as number`);
+				daoWriter.writeLine(`    }`);
+				daoWriter.writeLine();
+			};
 
-			for (let i = 0; i < diagram.columns.length; i++) {
-				const column = diagram.columns[i];
-
-				if (column.primaryKey) {
-					continue;
-				}
-
-				if (!hasPrimaryKey && column.unique) {
-					continue;
-				}
-
-				switch (column.name.toLowerCase()) {
-					case 'creation':
-						continue;
-					case 'createuser':
-						continue;
-					case 'modification':
-						daoWriter.writeLine(`                ${column.name} = NOW()${i !== diagram.columns.length - 1 ? ',' : ''}`);
-						break;
-					case 'version':
-						daoWriter.writeLine(`                ${column.name} = ${column.name} + 1${i !== diagram.columns.length - 1 ? ',' : ''}`);
-						break;
-					default:
-						daoWriter.writeLine(`                ${column.name} = \${entity.${column.name}}${i !== diagram.columns.length - 1 ? ',' : ''}`);
-						break;
-				}
+			if (options.legacyOutput || (keys.length && updates.length)) {
+				daoWriter.writeLine(`    export async function update(client: ClientBase, entity: ${diagram.name}.Type): Promise<number> {`);
+				daoWriter.writeLine(`        const qres = await client.query(SQL\``);
+				daoWriter.writeLine(`            UPDATE`);
+				daoWriter.writeLine(`                ${diagram.name}`);
+				daoWriter.writeLine(`            SET`);
+				updates.forEach((column, index) => {
+					const name = column.name;
+					let value = `\${entity.${name}}`;
+					if (name.toLowerCase() === 'modification') value = 'NOW()';
+					if (name.toLowerCase() === 'version') value = name + ' + 1';
+					const more = options.legacyOutput ? column._id !== diagram.columns[diagram.columns.length - 1]._id : index < updates.length - 1;
+					daoWriter.writeLine(`                ${name} = ${value}${more ? ',' : ''}`);
+				});
+				writeWhere();
 			}
 
-			if (hasPrimaryKey) {
-				daoWriter.writeLine(`            WHERE`);
-				for (let i = 0; i < pkColumns.length; i++) {
-					const columnName = pkColumns[i].name;
-					daoWriter.writeLine(`                ${diagram.name}.${columnName} = \${entity.${columnName}}${i !== pkColumns.length - 1 || hasVersion ? ' AND' : ''}`);
-				}
-			} else if (hasUniqueKey) {
-				daoWriter.writeLine(`            WHERE`);
-				for (let i = 0; i < uniqueColumns.length; i++) {
-					const columnName = uniqueColumns[i].name;
-					daoWriter.writeLine(`                ${diagram.name}.${columnName} = \${entity.${columnName}}${i !== uniqueColumns.length - 1 || hasVersion ? ' AND' : ''}`);
-				}
+			if (options.legacyOutput || keys.length) {
+				daoWriter.writeLine(`    export async function del(client: ClientBase, entity: ${diagram.name}.Type): Promise<number> {`);
+				daoWriter.writeLine(`        const qres = await client.query(SQL\``);
+				daoWriter.writeLine(`            DELETE`);
+				daoWriter.writeLine(`            FROM`);
+				daoWriter.writeLine(`                ${diagram.name}`);
+				writeWhere();
 			}
-
-			if (hasVersion) {
-				daoWriter.writeLine(`                ${diagram.name}.version = \${entity.version}`);
-			}
-
-			daoWriter.writeLine(`        \`)`);
-			daoWriter.writeLine(`        return qres.rowCount as number`);
-			daoWriter.writeLine(`    }`);
-			daoWriter.writeLine(``);
-
-			// DELETE
-			daoWriter.writeLine(`    export async function del(client: ClientBase, entity: ${diagram.name}.Type): Promise<number> {`);
-			daoWriter.writeLine(`        const qres = await client.query(SQL\``);
-			daoWriter.writeLine(`            DELETE`);
-			daoWriter.writeLine(`            FROM`);
-			daoWriter.writeLine(`                ${diagram.name}`);
-
-			if (hasPrimaryKey) {
-				daoWriter.writeLine(`            WHERE`);
-				for (let i = 0; i < pkColumns.length; i++) {
-					const columnName = pkColumns[i].name;
-					daoWriter.writeLine(`                ${diagram.name}.${columnName} = \${entity.${columnName}}${i !== pkColumns.length - 1 || hasVersion ? ' AND' : ''}`);
-				}
-			} else if (hasUniqueKey) {
-				daoWriter.writeLine(`            WHERE`);
-				for (let i = 0; i < uniqueColumns.length; i++) {
-					const columnName = uniqueColumns[i].name;
-					daoWriter.writeLine(`                ${diagram.name}.${columnName} = \${entity.${columnName}}${i !== uniqueColumns.length - 1 || hasVersion ? ' AND' : ''}`);
-				}
-			}
-
-			if (hasVersion) {
-				daoWriter.writeLine(`                ${diagram.name}.version = \${entity.version}`);
-			}
-
-			daoWriter.writeLine(`        \`)`);
-			daoWriter.writeLine(`        return qres.rowCount as number`);
-			daoWriter.writeLine(`    }`);
-			daoWriter.writeLine(``);
 
 			daoWriter.writeLine(`}`);
 
-			if (!fs.existsSync(`${path}/dao/`)) {
-				fs.mkdirSync(`${path}/dao/`);
-			}
-
-			fs.writeFileSync(`${path}/dao/.gitignore`, '*.ts\n.gitignore');
-
-			var file = `${path}/dao/${diagram.name}.ts`;
-			fs.writeFileSync(file, daoWriter.getData());
+			this.addTypeScript("dao", diagram.name, daoWriter);
 		}
 	}
 
-	generateTables(elem, path, options, schema, dataModelName) {
+	generateTables(elem, options, schema, dataModelName) {
 		var self = this;
 
 		var tableCodeWriter = new codegen.CodeWriter(self.getIndentString(options));
 		var tableDropWriter = new codegen.CodeWriter(self.getIndentString(options));
-		var refs = [];
+		const modelRefs = [];
 		var tableRefs = [];
 		elem.ownedElements.forEach(function (diagram) {
 			if (diagram instanceof type.ERDDiagram) {
 				var codeWriter = new codegen.CodeWriter(self.getIndentString(options));
 				var dropWriter = new codegen.CodeWriter(self.getIndentString(options));
 
+				const refs = options.legacyOutput ? modelRefs : [];
 				var prefix = codegen.stringTag("prefix", diagram);
 				diagram.ownedElements.forEach(function (entity) {
-					app.toast.info("Generate table DDL for " + entity.name);
-					if (!self.generateTable(codeWriter, dropWriter, entity, options, schema, prefix, refs)) {
-						return false;
+					if (entity instanceof type.ERDEntity) {
+						self.generateTable(codeWriter, dropWriter, entity, options, schema, prefix, refs);
 					}
 				});
 				// add the references
@@ -1664,17 +1265,12 @@ class DDLGenerator {
 
 				if (codeWriter.hasContent()) {
 					var diagName = codegen.replaceAll(diagram.name, ' ', '_').toLowerCase();
-					var file = path + "/" + dataModelName + "_" + diagName + "_create.sql";
-					fs.writeFileSync(file, codeWriter.getData());
-					file = path + "/" + dataModelName + "_" + diagName + "_drop.sql";
-					fs.writeFileSync(file, dropWriter.getData());
+					self.addFile(dataModelName + "_" + diagName + "_create.sql", codeWriter.getData());
+					self.addFile(dataModelName + "_" + diagName + "_drop.sql", dropWriter.getData());
 				}
 			} else if (diagram instanceof type.ERDEntity) {
 				// generate table
-				app.toast.info("Generate table DDL for " + diagram.name);
-				if (!self.generateTable(tableCodeWriter, tableDropWriter, diagram, options, schema, '', tableRefs)) {
-					return false;
-				}
+				self.generateTable(tableCodeWriter, tableDropWriter, diagram, options, schema, '', tableRefs);
 			}
 		});
 
@@ -1682,53 +1278,18 @@ class DDLGenerator {
 			for (var i = 0, len = tableRefs.length; i < len; i++) {
 				tableCodeWriter.writeLine(tableRefs[i]);
 			}
-			var file = path + "/" + dataModelName + "_table_create.sql";
-			fs.writeFileSync(file, tableCodeWriter.getData());
-			file = path + "/" + dataModelName + "_table_drop.sql";
-			fs.writeFileSync(file, tableDropWriter.getData());
-
-			// merge
-			let ddlFile = path + "/" + dataModelName + "_ddl.sql";
-			fs.writeFileSync(ddlFile, tableDropWriter.getData() + "\n\n" + tableCodeWriter.getData());
+			this.addFile(dataModelName + "_table_create.sql", tableCodeWriter.getData());
+			this.addFile(dataModelName + "_table_drop.sql", tableDropWriter.getData());
+			this.addFile(dataModelName + "_ddl.sql", tableDropWriter.getData() + "\n\n" + tableCodeWriter.getData());
 		}
-
-		return true;
 	}
 
-	/**
-	 * Generate codes from a given element
-	 * @param {type.Model} elem
-	 * @param {string} path
-	 * @param {Object} options
-	 * @return {$.Promise}
-	 */
-	generate(elem, path, options) {
-		var self = this;
-
-		try {
-			if (self.generateDatabase(elem, path, options)) {
-				app.toast.info("Database creation files completed.");
-			}
-
-			self.generateSchema(elem, path, options);
-
-			app.dialogs.showInfoDialog("Project DDL files generated in " + path);
-		} catch (ex) {
-			app.dialogs.showErrorDialog("Project generation failed: " + ex);
-			console.log(ex);
+	generate(project, options, addTag) {
+		const database = this.generateDatabase(project, options);
+		this.generateSchema(project, options);
+		if (addTag && !codegen.tag('database', project)) {
+			codegen.addStringTag('database', project, database);
 		}
-	};
+		return this.files;
+	}
 }
-
-/**
- * Generate
- * @param {type.Model} baseModel
- * @param {string} basePath
- * @param {Object} options
- */
-function generate(baseModel, basePath, options) {
-	var generator = new DDLGenerator(baseModel, basePath)
-	return generator.generate(baseModel, basePath, options)
-}
-
-exports.generate = generate
