@@ -295,6 +295,11 @@ class DDLGenerator {
 		this.files[name] = content;
 	}
 
+	tagStatement(value) {
+		// Tags can contain several statements. Only normalize the final terminator.
+		return (this.legacyOutput ? value : value.replace(/(;\s*)+$/, "")) + ";";
+	}
+
 	addTypeScript(directory, name, writer) {
 		this.files[directory + "/.gitignore"] = "*.ts\n.gitignore";
 		this.addFile(directory + "/" + name + ".ts", writer.getData());
@@ -654,7 +659,7 @@ class DDLGenerator {
 		// generate indexes
 		if (indexInstructions.length > 0) {
 			indexInstructions.forEach(item => {
-				codeWriter.writeLine(item.tag.value + ";");
+				codeWriter.writeLine(this.tagStatement(item.tag.value));
 				dropWriter.writeLine("DROP INDEX IF EXISTS " + item.targetName + ";");
 			});
 			codeWriter.writeLine();
@@ -666,7 +671,7 @@ class DDLGenerator {
 			sequences.push(...sequenceInstructions);
 		} else if (sequenceInstructions.length > 0) {
 			sequenceInstructions.forEach(item => {
-				codeWriter.writeLine(item.tag.value + ";");
+				codeWriter.writeLine(this.tagStatement(item.tag.value));
 				dropWriter.writeLine("DROP SEQUENCE IF EXISTS " + item.targetName + ";");
 			});
 			codeWriter.writeLine();
@@ -1517,7 +1522,7 @@ class DDLGenerator {
 		// A DEFAULT can reference a sequence declared by any table in this script.
 		let preamble = "";
 		if (sequences.length) {
-			preamble = sequences.map(item => item.tag.value + ";").join("\n") + "\n\n";
+			preamble = sequences.map(item => this.tagStatement(item.tag.value)).join("\n") + "\n\n";
 			for (const item of sequences) {
 				drop.writeLine("DROP SEQUENCE IF EXISTS " + item.targetName + ";");
 			}

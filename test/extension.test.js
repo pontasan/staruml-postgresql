@@ -214,3 +214,26 @@ test('Tools saves only SQL for the chosen saved project and rejects stale or dif
   assert.ok(fs.readdirSync(output).every(file => file.endsWith('.sql')))
   assert.match(fs.readFileSync(path.join(output, 'shop_ddl.sql'), 'utf8'), /CREATE TABLE public.Customer/)
 })
+
+test('corrected SQL terminates index and sequence tags once, preserving embedded semicolons', () => {
+  const { commands, ids } = load('shop', true)
+  const sql = commands['psqlddl:sql']
+  const index = ids.get('index')
+  const sequence = ids.get('seq')
+  index.value += " WHERE title <> 'a;b'"
+  sequence.value += ";\nCOMMENT ON SEQUENCE customer_seq IS 'a;b'"
+  const expected = sql({ legacyOutput: false })
+  assert.match(expected['shop_ddl.sql'], /WHERE title <> 'a;b';\n/)
+  assert.match(expected['shop_ddl.sql'], /customer_seq;\nCOMMENT ON SEQUENCE customer_seq IS 'a;b';\n/)
+  const [indexText, sequenceText] = [index.value, sequence.value]
+  for (const suffix of [';', ';  \n', ';;', '; \t;\n']) {
+    index.value = indexText + suffix
+    sequence.value = sequenceText + suffix
+    assert.deepEqual(sql({ legacyOutput: false }), expected)
+    const legacy = sql()['shop_ddl.sql']
+    assert.ok(legacy.includes(indexText + suffix + ';'))
+    assert.ok(legacy.includes(sequenceText + suffix + ';'))
+    assert.equal(index.value, indexText + suffix)
+    assert.equal(sequence.value, sequenceText + suffix)
+  }
+})
