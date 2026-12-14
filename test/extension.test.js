@@ -96,6 +96,36 @@ test('direct entities generate combined DDL, custom tags, code and a single data
   for (const dir of ['dao', 'converter', 'vo', 'entity']) assert.equal(files[dir + '/.gitignore'], '*.ts\n.gitignore')
 })
 
+test('SQL export creates sequences before all consumers and drops them after all tables', () => {
+  const { commands, ids, project } = load('shop', true)
+  const sql = commands['psqlddl:sql']
+  ids.get('c').length = ''
+  ids.get('c').tags.push({ name: 'default', value: "nextval('public.customer_seq')" })
+  // The sequence can be declared on a different entity, later in the model.
+  ids.get('e2').tags.push(ids.get('e').tags.shift())
+  ids.get('dm').name = 'Order History'
+  const legacy = sql()
+  const files = sql({ legacyOutput: false })
+  const ddl = files['order_history_ddl.sql']
+  assert.equal(ddl, files['order_history_table_drop.sql'] + '\n\n' + files['order_history_table_create.sql'])
+  assert.match(ddl, /DROP TABLE IF EXISTS public.Contact[\s\S]*DROP SEQUENCE IF EXISTS customer_seq;/)
+  assert.match(ddl, /CREATE SEQUENCE customer_seq;[\s\S]*CREATE TABLE public.Customer[\s\S]*DEFAULT nextval\('public.customer_seq'\)/)
+  assert.equal(ddl.match(/CREATE SEQUENCE/g).length, 1)
+  assert.deepEqual(sql(), legacy)
+  assert.equal(project.tags.length, 0)
+  assert.ok(Object.keys(files).every(key => key.endsWith('.sql')))
+})
+
+test('diagram-owned sequences stay in the owning diagram scripts', () => {
+  const { commands, project } = load('employee_department')
+  const entity = project.ownedElements[0].ownedElements[0].ownedElements[0]
+  entity.tags.push({ name: 'sequence#employee_seq', value: 'CREATE SEQUENCE employee_seq START 42' })
+  const files = commands['psqlddl:sql']()
+  assert.match(files['data_model_structure_create.sql'], /^CREATE SEQUENCE employee_seq START 42;[\s\S]*CREATE TABLE/)
+  assert.match(files['data_model_structure_drop.sql'], /DROP TABLE[\s\S]*DROP SEQUENCE IF EXISTS employee_seq;/)
+  assert.doesNotMatch(files['data_model_workload_create.sql'], /employee_seq/)
+})
+
 test('all seven settings reach the generator', () => {
   const { generate } = load()
   const files = generate({ collation: 'POSIX', owner: 'demo', tablespace: 't', encoding: 'BIG5',

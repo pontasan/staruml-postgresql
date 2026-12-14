@@ -19,7 +19,7 @@ Only `.sql` files are written in these modes. Use the CLI below for combined Typ
 
 The default **Match 2.0.4g output** setting reproduces the old files, including defects. Review them before deployment. The old defaults emit `undefined` in database locale clauses. Multiple diagrams can repeat foreign keys. Collection converters use the parent key. **For keyless tables the old DAO can update or delete every row.** Never run unchecked generated SQL or DAOs.
 
-Clear **Match 2.0.4g output** in Preferences for corrected output. The same option is available as `{legacyOutput: false}` in the export command. This fixes the locale, scopes references per diagram, uses the referenced collection key and omits unsafe keyless row operations. TypeScript guidance below describes this corrected mode.
+Clear **Match 2.0.4g output** in Preferences for corrected output. The same option is available as `{legacyOutput: false}` in the export command. This creates sequences before tables and drops them after tables in each script, fixes the locale, scopes references per diagram, uses the referenced collection key and omits unsafe keyless row operations. TypeScript guidance below describes this corrected mode.
 
 To compare your own model, put one previous export in a dedicated folder. Run `node export.js project.mdj old-output --verify` with the same generation preferences. This read-only comparison checks relative filenames and every byte, including hidden files. Any difference exits with an error. The test hashes in `test/legacy-sha256.json` were collected with the unmodified extension at commit `7a44dd38eec53d6c3a5a0a29557d87255662032b` on StarUML 7.0.0.
 
@@ -43,6 +43,8 @@ node export.js samples/shop.mdj ./old-shop --verify
 Tools mode reads the local StarUML preferences file while the helper runs. The menu writes a timestamp and checksums for the selected project path and generated SQL to `psqlddl.lastSqlExport`. It stores no SQL or project text in that marker. The helper accepts paths only from its launch arguments. It ignores old requests and other projects. Unsaved edits that change the SQL cause a mismatch, so save before exporting. No network service or clipboard is used. The helper never executes SQL.
 
 In the Script Console, `app.commands.execute('psqlddl:sql')` returns just SQL. `app.commands.execute('psqlddl:export', {foreignKeyConstraint: false})` returns all outputs. Legacy calls that pass a destination path to `psqlddl:generate` must use the helper to write the files.
+
+For corrected SQL in one call, use `app.commands.execute('psqlddl:sql', {legacyOutput: false})`. This leaves your preferences unchanged. Select the combined DDL by the data model name with spaces replaced by underscores and letters converted to lowercase. For example, `Order History` produces `order_history_ddl.sql`. Save only the matching entry next to the MDJ. Entities owned by a diagram have separate create and drop scripts.
 
 ## TypeScript output
 

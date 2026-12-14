@@ -508,7 +508,7 @@ class DDLGenerator {
 	 * @param {type.ERDEntity} elem
 	 * @param {Object} options
 	 */
-	generateTable(codeWriter, dropWriter, elem, options, schemaName, prefix, refs) {
+	generateTable(codeWriter, dropWriter, elem, options, schemaName, prefix, refs, sequences) {
 		var self = this;
 		var lines = [],
 			primaryKeys = [],
@@ -661,8 +661,10 @@ class DDLGenerator {
 			dropWriter.writeLine();
 		}
 
-		// generate sequences
-		if (sequenceInstructions.length > 0) {
+		// Only the compatibility mode emits sequences inline after each table.
+		if (!options.legacyOutput) {
+			sequences.push(...sequenceInstructions);
+		} else if (sequenceInstructions.length > 0) {
 			sequenceInstructions.forEach(item => {
 				codeWriter.writeLine(item.tag.value + ";");
 				dropWriter.writeLine("DROP SEQUENCE IF EXISTS " + item.targetName + ";");
@@ -1500,48 +1502,46 @@ class DDLGenerator {
 		}
 	}
 
+	tableScripts(owner, options, schema, prefix, refs) {
+		const create = new codegen.CodeWriter(this.getIndentString(options));
+		const drop = new codegen.CodeWriter(this.getIndentString(options));
+		const sequences = [];
+		for (const entity of owner.ownedElements) {
+			if (entity instanceof type.ERDEntity) {
+				this.generateTable(create, drop, entity, options, schema, prefix, refs, sequences);
+			}
+		}
+		for (const ref of refs) create.writeLine(ref);
+		if (!create.hasContent()) return null;
+
+		// A DEFAULT can reference a sequence declared by any table in this script.
+		let preamble = "";
+		if (sequences.length) {
+			preamble = sequences.map(item => item.tag.value + ";").join("\n") + "\n\n";
+			for (const item of sequences) {
+				drop.writeLine("DROP SEQUENCE IF EXISTS " + item.targetName + ";");
+			}
+		}
+		return { create: preamble + create.getData(), drop: drop.getData() };
+	}
+
 	generateTables(elem, options, schema, dataModelName) {
-		var self = this;
-
-		var tableCodeWriter = new codegen.CodeWriter(self.getIndentString(options));
-		var tableDropWriter = new codegen.CodeWriter(self.getIndentString(options));
 		const modelRefs = [];
-		var tableRefs = [];
-		elem.ownedElements.forEach(function (diagram) {
-			if (diagram instanceof type.ERDDiagram) {
-				var codeWriter = new codegen.CodeWriter(self.getIndentString(options));
-				var dropWriter = new codegen.CodeWriter(self.getIndentString(options));
+		for (const diagram of elem.ownedElements) {
+			if (!(diagram instanceof type.ERDDiagram)) continue;
+			const prefix = codegen.stringTag("prefix", diagram);
+			const scripts = this.tableScripts(diagram, options, schema, prefix, options.legacyOutput ? modelRefs : []);
+			if (!scripts) continue;
+			const diagName = codegen.replaceAll(diagram.name, ' ', '_').toLowerCase();
+			this.addFile(dataModelName + "_" + diagName + "_create.sql", scripts.create);
+			this.addFile(dataModelName + "_" + diagName + "_drop.sql", scripts.drop);
+		}
 
-				const refs = options.legacyOutput ? modelRefs : [];
-				var prefix = codegen.stringTag("prefix", diagram);
-				diagram.ownedElements.forEach(function (entity) {
-					if (entity instanceof type.ERDEntity) {
-						self.generateTable(codeWriter, dropWriter, entity, options, schema, prefix, refs);
-					}
-				});
-				// add the references
-				for (var i = 0, len = refs.length; i < len; i++) {
-					codeWriter.writeLine(refs[i]);
-				}
-
-				if (codeWriter.hasContent()) {
-					var diagName = codegen.replaceAll(diagram.name, ' ', '_').toLowerCase();
-					self.addFile(dataModelName + "_" + diagName + "_create.sql", codeWriter.getData());
-					self.addFile(dataModelName + "_" + diagName + "_drop.sql", dropWriter.getData());
-				}
-			} else if (diagram instanceof type.ERDEntity) {
-				// generate table
-				self.generateTable(tableCodeWriter, tableDropWriter, diagram, options, schema, '', tableRefs);
-			}
-		});
-
-		if (tableCodeWriter.hasContent()) {
-			for (var i = 0, len = tableRefs.length; i < len; i++) {
-				tableCodeWriter.writeLine(tableRefs[i]);
-			}
-			this.addFile(dataModelName + "_table_create.sql", tableCodeWriter.getData());
-			this.addFile(dataModelName + "_table_drop.sql", tableDropWriter.getData());
-			this.addFile(dataModelName + "_ddl.sql", tableDropWriter.getData() + "\n\n" + tableCodeWriter.getData());
+		const scripts = this.tableScripts(elem, options, schema, '', []);
+		if (scripts) {
+			this.addFile(dataModelName + "_table_create.sql", scripts.create);
+			this.addFile(dataModelName + "_table_drop.sql", scripts.drop);
+			this.addFile(dataModelName + "_ddl.sql", scripts.drop + "\n\n" + scripts.create);
 		}
 	}
 
@@ -1597,8 +1597,10 @@ function exportFiles(options, project = app.project.getProject(), addTag = true)
 }
 
 
-function exportSql() {
-  const files = exportFiles({ sqlOnly: true }, app.project.getProject(), false)
+function exportSql(options) {
+  const settings = { sqlOnly: true }
+  if (typeof options?.legacyOutput === 'boolean') settings.legacyOutput = options.legacyOutput
+  const files = exportFiles(settings, app.project.getProject(), false)
   if (!Object.keys(files).length) throw new Error('No SQL files generated. Check the database and table names.')
   return files
 }

@@ -41,8 +41,10 @@ function exportFiles(options, project = app.project.getProject(), addTag = true)
 }
 
 
-function exportSql() {
-  const files = exportFiles({ sqlOnly: true }, app.project.getProject(), false)
+function exportSql(options) {
+  const settings = { sqlOnly: true }
+  if (typeof options?.legacyOutput === 'boolean') settings.legacyOutput = options.legacyOutput
+  const files = exportFiles(settings, app.project.getProject(), false)
   if (!Object.keys(files).length) throw new Error('No SQL files generated. Check the database and table names.')
   return files
 }
