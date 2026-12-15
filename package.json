@@ -10,7 +10,7 @@
         "database",
         "postgresql"
     ],
-    "version": "3.0.2",
+    "version": "3.0.4",
     "author": {
         "name": "Adrian Andrei",
         "email": "adrian.andrei.ca@gmail.com",

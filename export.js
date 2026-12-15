@@ -1,14 +1,13 @@
-// Run with Node.js outside StarUML. Only this process has filesystem access.
+// Optional Node.js helper for multi-file SQL and TypeScript exports.
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
-const { sqlRequestKey, fingerprint, sqlFingerprint } = require('./codegen-utils')
-
 function fromModel(model, sqlOnly = false) {
+  const macApp = fs.existsSync('/Applications/StarUML8.app') ? 'StarUML8' : 'StarUML'
   const cli = process.env.STARUML_CLI || (process.platform === 'darwin'
-    ? '/Applications/StarUML8.app/Contents/MacOS/StarUML' : 'staruml')
+    ? '/Applications/' + macApp + '.app/Contents/MacOS/StarUML' : 'staruml')
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'psqlddl-'))
   try {
     const output = path.join(temp, 'files.json')
@@ -75,64 +74,15 @@ function verifyFiles(files, directory) {
   return Object.keys(files).length
 }
 
-function preferencesFile() {
-  const home = os.homedir()
-  const roots = {
-    darwin: path.join(home, 'Library', 'Application Support'),
-    linux: process.env.XDG_CONFIG_HOME || path.join(home, '.config'),
-    win32: process.env.APPDATA
-  }
-  return path.join(roots[process.platform], 'StarUML', 'preferences.json')
-}
-
-function readRequest(filename) {
-  // Read only the export marker. Never accept input or output paths from preferences.
-  return JSON.parse(fs.readFileSync(filename, 'utf8'))[sqlRequestKey]
-}
-
-function writeSqlRequest(request, model, directory, overwrite, generate = fromModel) {
-  if (typeof request !== 'string') return 0
-  const [time, project, expected] = request.split(':')
-  if (!/^\d+$/.test(time) || !expected || project !== fingerprint(path.resolve(model).normalize())) return 0
-  const files = generate(model, true)
-  if (Object.keys(files).some(name => !name.endsWith('.sql')) || sqlFingerprint(files) !== expected) {
-    throw new Error('SQL differs from the open model. Save the MDJ and run Generate DDL files again.')
-  }
-  return writeOutput(files, directory, overwrite)
-}
-
-function watchSql(model, directory, overwrite) {
-  const prefs = preferencesFile()
-  let previous = readRequest(prefs)
-  console.log('Ready for Tools > PostgreSQL DDL > Generate DDL files.')
-  console.log('Model:', path.resolve(model), '\nOutput:', path.resolve(directory), '\nPress Ctrl+C to stop.')
-  // A normal save or a stale marker from an earlier session must never trigger an export.
-  let problem
-  const timer = setInterval(() => {
-    try {
-      const request = readRequest(prefs)
-      if (!request || request === previous) return
-      previous = request
-      problem = undefined
-      writeSqlRequest(request, model, directory, overwrite)
-    } catch (error) {
-      if (error.message !== problem) console.error(error.message)
-      problem = error.message
-    }
-  }, 500)
-  return timer
-}
-
 function main(args) {
   const [source, directory, ...flags] = args
-  const valid = ['--sql-only', '--watch', '--overwrite', '--verify']
+  const valid = ['--sql-only', '--overwrite', '--verify']
   if (!source || !directory || flags.some(flag => !valid.includes(flag)) ||
-      (flags.includes('--verify') && (flags.includes('--watch') || flags.includes('--overwrite')))) {
-    throw new Error('Usage: node export.js model.mdj directory [--sql-only|--watch] [--overwrite|--verify]')
+      (flags.includes('--verify') && flags.includes('--overwrite'))) {
+    throw new Error('Usage: node export.js model.mdj directory [--sql-only] [--overwrite|--verify]')
   }
   if (!/\.mdj$/i.test(source) || !fs.statSync(source).isFile()) throw new Error('Select a saved MDJ file.')
   const overwrite = flags.includes('--overwrite')
-  if (flags.includes('--watch')) return watchSql(source, directory, overwrite)
   const files = fromModel(source, flags.includes('--sql-only'))
   if (flags.includes('--verify')) {
     console.log('Identical files: ' + verifyFiles(files, directory))
@@ -163,4 +113,4 @@ if (require.main === module) {
     process.exitCode = 1
   }
 }
-module.exports = { saveFiles, verifyFiles, writeSqlRequest }
+module.exports = { saveFiles, verifyFiles }

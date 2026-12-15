@@ -32,6 +32,7 @@ function load(name = 'shop', legacy = false) {
   const commands = {}
   const app = {
     project: { getProject: () => project },
+    repository: { select: query => [...ids.values()].filter(item => '@' + item._type === query) },
     factory: { createModel({ parent, field, modelInitializer }) {
       const tag = new type.Tag()
       modelInitializer(tag)
@@ -46,7 +47,7 @@ function load(name = 'shop', legacy = false) {
   const context = { app, type, exports: {} }
   vm.runInNewContext(source, context)
   context.exports.init()
-  return { app, commands, project, ids, generate: commands['psqlddl:export'] }
+  return { app, commands, project, ids, type, generate: commands['psqlddl:export'] }
 }
 
 test('bundle is current and registers the menu commands without Node.js', () => {
@@ -186,33 +187,15 @@ for (const [sample, cases] of Object.entries(require('./legacy-sha256.json'))) {
   }
 }
 
-test('Tools saves only SQL for the chosen saved project and rejects stale or different input', t => {
-  const { app, commands, ids, project } = load()
-  const { writeSqlRequest } = require('../export')
-  const output = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'tools-test-'))
-  t.after(() => fs.rmSync(output, {recursive:true, force:true}))
-  const model = path.join(output, 'test.mdj')
-  let marker
-  app.preferences.set = (key, value) => {
-    assert.equal(key, 'psqlddl.lastSqlExport')
-    marker = value
-  }
-  app.toast = { info() {}, error() {} }
-  app.project.getFilename = () => null
-  assert.equal(commands['psqlddl:generate'](null), false)
-  assert.equal(marker, undefined)
-  app.project.getFilename = () => model
-  const files = commands['psqlddl:sql']()
-  assert.equal(commands['psqlddl:generate'](null), true)
-  assert.doesNotMatch(marker, /test.mdj|Customer|CREATE/)
+test('the menu offers preview and settings, and the old generate ID creates no save request', () => {
+  const { commands, project, app } = load()
+  const menu = require('../menus/menu.json').menu[0].submenu[0].submenu
+  assert.deepEqual(menu.filter(item => item.command).map(item => item.command),
+    ['psqlddl:preview', 'psqlddl:configure'])
+  app.preferences.set = () => assert.fail('unexpected write to preferences')
+  assert.deepEqual(commands['psqlddl:generate'](), commands['psqlddl:sql']())
   assert.equal(project.tags.length, 0)
-  assert.equal(writeSqlRequest(marker, model + 'x', output, false, () => files), 0)
-  ids.get('e').name = 'Shopper'
-  assert.throws(() => writeSqlRequest(marker, model, output, false, commands['psqlddl:sql']), /differs/)
-  assert.deepEqual(fs.readdirSync(output), [])
-  assert.equal(writeSqlRequest(marker, model, output, false, () => files), 5)
-  assert.ok(fs.readdirSync(output).every(file => file.endsWith('.sql')))
-  assert.match(fs.readFileSync(path.join(output, 'shop_ddl.sql'), 'utf8'), /CREATE TABLE public.Customer/)
+  assert.ok(commands['psqlddl:generate'](project)['entity/Customer.ts'])
 })
 
 test('corrected SQL terminates index and sequence tags once, preserving embedded semicolons', () => {
@@ -236,4 +219,110 @@ test('corrected SQL terminates index and sequence tags once, preserving embedded
     assert.equal(index.value, indexText + suffix)
     assert.equal(sequence.value, sequenceText + suffix)
   }
+})
+
+// Reference output from staruml-controller 1220856, with just the timestamp removed.
+test('Controller combined, create and drop scripts match the original bytes', () => {
+  const { commands, project } = load()
+  const { createHash } = require('node:crypto')
+  const reference = {
+    'ddl': 'd427a2c39fea8d05f7038d5bc331dca56bbc1c1d5e2032f83ba491ced038c8a8',
+    'create': '71448b756a4d5c3982190fc24f8ea6d0b070e3c3fd3cea2a9daf2e42865d24a9',
+    'drop': '0b13e6553e9a791b761cb48762b912b4a548547ce771e4c1cc88d651168e73b0'
+  }
+  for (const [part, digest] of Object.entries(reference)) {
+    const files = commands['psqlddl:controller-sql']({ dataModelId: 'dm', part })
+    const name = part === 'ddl' ? 'shop_ddl.sql' : 'shop_table_' + part + '.sql'
+    assert.deepEqual(Object.keys(files), [name])
+    const sql = files[name].replace(/^-- Date: \d{4}\/\d{1,2}\/\d{1,2} \d{1,2}:\d{2}:\d{2}$/m, '-- Date: ')
+    assert.equal(createHash('sha256').update(sql).digest('hex'), digest)
+  }
+  assert.equal(project.tags.length, 0)
+})
+
+test('Controller preserves schema, column overrides, individual unique rules and FK indexes', () => {
+  const { commands, ids } = load()
+  ids.get('dm').tags.push({ name: 'Schema', value: 'sales' })
+  ids.get('s').type = 'JSONB'
+  ids.get('s').documentation = "title's note"
+  ids.get('s').tags.push({ name: 'COLUMN', value: 'details' }, { name: 'default', value: "'{}'::jsonb" })
+  ids.get('s').unique = true
+  ids.get('c').unique = true
+  ids.get('parent').unique = true
+  ids.get('parent').tags.push({ name: 'check', value: 'customerId > 0' })
+  const sql = commands['psqlddl:controller-sql']()['shop_ddl.sql']
+  assert.ok(sql.includes('CREATE SCHEMA IF NOT EXISTS sales;'))
+  assert.ok(sql.includes('DROP SEQUENCE IF EXISTS sales.customer_seq CASCADE;'))
+  assert.ok(sql.includes('CREATE SEQUENCE sales.customer_seq;'))
+  assert.ok(sql.includes("details jsonb NOT NULL DEFAULT '{}'::jsonb"))
+  assert.ok(sql.includes('CHECK (customerId > 0)'))
+  assert.ok(sql.includes('CREATE INDEX customer_title ON sales.Customer (title);'))
+  assert.equal(sql.split(' ADD UNIQUE (').length - 1, 3)
+  assert.ok(sql.includes('CREATE INDEX ON sales.Contact\n    (customerId);'))
+  assert.ok(sql.includes('REFERENCES sales.Customer (id);'))
+  assert.ok(sql.endsWith("COMMENT ON COLUMN sales.Customer.details IS 'title''s note';\n"))
+})
+
+test('Controller rejects missing models, duplicate names, unsupported parts and invalid paths', () => {
+  const { commands, ids } = load()
+  const sql = commands['psqlddl:controller-sql']
+  assert.throws(() => sql({ dataModelId: 'absent' }), /No matching/)
+  assert.throws(() => sql({ part: 'wrong' }), /Expected/)
+  assert.throws(() => load('employee_department').commands['psqlddl:controller-sql'](), /No matching/)
+  const dm = ids.get('dm')
+  ids.set('second', { ...dm, _id: 'second', name: 'SHOP' })
+  ids.set('third', { ...ids.get('e'), _id: 'third', _parent: ids.get('second') })
+  assert.throws(() => sql(), /Duplicate/)
+  assert.deepEqual(Object.keys(sql({ dataModelId: 'dm' })), ['shop_ddl.sql'])
+  dm.name = '../Shop'
+  assert.throws(() => sql({ dataModelId: 'dm' }), /Invalid/)
+})
+
+test('preview preferences preserve explicit legacy and corrected SQL output', () => {
+  const { app, commands } = load()
+  const get = app.preferences.get
+  app.preferences.get = key => key === 'psqlddl.gen.controllerOutput' || get(key)
+  assert.deepEqual(Object.keys(commands['psqlddl:sql']()), ['shop_ddl.sql'])
+  assert.ok(commands['psqlddl:sql']({ legacyOutput: false })['db_create.sql'])
+  assert.ok(commands['psqlddl:sql']({ legacyOutput: true })['db_create.sql'])
+})
+
+// Run the JavaScript block from the template. StarUML CLI tests cover EJS rendering.
+function renderController(model, element = model.project, sql = model.commands['psqlddl:controller-sql']) {
+  const template = fs.readFileSync(path.join(__dirname, '../controller-ddl.ejs'), 'utf8')
+  const block = /^<%([\s\S]+)%><%- sql -%>\n$/.exec(template)
+  assert.ok(block, 'Expected one raw SQL output tag and no extra newline')
+  const app = { commands: { execute(id, options) {
+    assert.equal(id, 'psqlddl:controller-sql')
+    return sql(options)
+  } } }
+  return vm.runInNewContext(block[1] + '\nsql', { app, element, type: model.type })
+}
+
+test('Controller EJS emits raw SQL regardless of preferences and keeps the model unchanged', () => {
+  for (const legacy of [true, false]) {
+    const m = load('shop', legacy)
+    m.ids.get('s').documentation = "A & B < C > D's"
+    const sql = renderController(m)
+    assert.ok(sql.startsWith('-- PostgreSQL DDL\n-- Generated by StarUML Controller\n'))
+    assert.ok(sql.includes("IS 'A & B < C > D''s';"))
+    assert.ok(sql.endsWith('\n'))
+    assert.equal(m.project.tags.length, 0)
+  }
+})
+
+test('Controller EJS passes the selected model ID and rejects missing or ambiguous outputs', () => {
+  const m = load()
+  const dm = m.ids.get('dm')
+  m.ids.set('second', Object.assign(new m.type.ERDDataModel(), dm, { _id: 'second', name: 'Order History' }))
+  m.ids.set('other', { ...m.ids.get('e2'), _id: 'other', _parent: m.ids.get('second') })
+  assert.throws(() => renderController(m), /exactly one/)
+  const sql = renderController(m, m.ids.get('second'))
+  assert.match(sql, /CREATE TABLE public.Contact/)
+  assert.doesNotMatch(sql, /CREATE TABLE public.Customer/)
+  assert.throws(() => renderController(m, m.ids.get('e')), /Select a project/)
+  assert.throws(() => renderController(m, dm, () => null), /Install/)
+  assert.throws(() => renderController(m, dm, () => ({ 'other_ddl.sql': sql })), /Unexpected/)
+  assert.throws(() => renderController(m, dm, () => ({ 'shop_ddl.sql': '{}' })), /Invalid/)
+  assert.throws(() => renderController(load('employee_department')), /No matching/)
 })

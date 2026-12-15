@@ -6,6 +6,12 @@
       "text": "PostgreSQL DDL Generation",
       "type": "section"
     },
+    "psqlddl.gen.controllerOutput": {
+      "text": "Use StarUML Controller format for SQL-only exports",
+      "description": "Export one combined DDL per data model with directly owned tables. Overrides Match 2.0.4g output for SQL only.",
+      "type": "check",
+      "default": false
+    },
     "psqlddl.gen.legacyOutput": {
       "text": "Match 2.0.4g output",
       "description": "Preserve old output including known SQL and DAO defects. Disable for corrected output.",

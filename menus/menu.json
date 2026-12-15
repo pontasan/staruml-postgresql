@@ -7,7 +7,6 @@
           "label": "PostgreSQL DDL",
           "id": "tools.psqlddl",
           "submenu": [
-            { "label": "Generate DDL files", "id": "tools.psqlddl.generate", "command": "psqlddl:generate" },
             { "label": "Preview SQL...", "id": "tools.psqlddl.preview", "command": "psqlddl:preview" },
             { "type": "separator" },
             { "label": "Configure...", "id": "tools.psqlddl.configure", "command": "psqlddl:configure" }

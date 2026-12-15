@@ -6,14 +6,40 @@ Generate PostgreSQL DDL from ERD models. Entities owned directly by a data model
 
 Extract the entire extension folder under the [StarUML user extensions directory](https://docs.staruml.io/developing-extensions/getting-started/). On macOS the resulting entry point should be `~/Library/Application Support/StarUML/extensions/user/staruml-postgresql/main.js`. Move any previous copy of this extension outside that directory before installing. Restart StarUML 8. The ZIP includes a ready-to-run `main.js`.
 
-## Export SQL files on macOS
+## Export Controller DDL with the StarUML CLI
 
-1. Save the project in StarUML 8. To use corrected SQL, open **Tools → PostgreSQL DDL → Configure...** and clear **Match 2.0.4g output**. See the compatibility notes below.
-2. Double-click `Export.command` in the installed extension. Select the saved MDJ and a dedicated output directory. Matching SQL files are replaced. Node.js 20+ must be on PATH.
-3. Select **Export SQL now** for a one-time export. To export repeatedly, select **Tools** and keep the Terminal window open.
-4. In Tools mode, save edits and choose **Tools → PostgreSQL DDL → Generate DDL files**. Check Terminal for the saved file count and directory or any error. Press Ctrl+C there to stop. **Preview SQL...** displays individual files without writing.
+Starting with StarUML 8, the [extension API](https://docs.staruml.io/developing-extensions/scripting-api/#limitations) does not allow extensions to read or write files directly. **Tools → PostgreSQL DDL → Preview SQL...** can display the SQL but cannot save it.
 
-Only `.sql` files are written in these modes. Use the CLI below for combined TypeScript and SQL export.
+In this workflow, the AI agent saves the MDJ, then runs the [StarUML CLI](https://docs.staruml.io/user-guide/cli-command-line-interface/#ejs) with the bundled `controller-ddl.ejs` template. The CLI writes a temporary `.sql` file. The agent verifies the SQL and reviews the diff before replacing the target file.
+
+The export preserves the Controller header, statement order and formatting in UTF-8. The timestamp uses local time. No Node.js process or background service is required.
+
+Run this macOS example from the installed extension folder. It writes a fresh file in a temporary directory.
+
+```sh
+out=$(mktemp -d)
+"/Applications/StarUML.app/Contents/MacOS/StarUML" ejs "$PWD/samples/shop.mdj" \
+  -t "$PWD/controller-ddl.ejs" -o "$out/shop_ddl.sql"
+test -s "$out/shop_ddl.sql" && head -n 3 "$out/shop_ddl.sql"
+```
+
+For a project, use the absolute path to the saved MDJ. Name the output after the data model in lowercase with spaces replaced by underscores, followed by `_ddl.sql`. For example, `Data Model` becomes `data_model_ddl.sql`. Use a fresh temporary directory beside the MDJ. Check the log for errors, verify exactly one new file, inspect the SQL and diff, then replace only the intended DDL. The CLI can exit with status zero even if it produces no output.
+
+The default selection requires a single data model with directly owned entities. For multiple models, use a unique selection such as `-s '@ERDDataModel[name=Order History]'` and a separate output file. Confirm exactly one match before using a fixed output path. A diagram's own tables require the separate diagram export.
+
+To preview the Controller format, enable **Use StarUML Controller format for SQL-only exports** in **Tools → PostgreSQL DDL → Configure...**. This also controls the optional Node.js helper's `--sql-only` mode. The standalone template always uses the Controller format.
+
+## Controller command
+
+To request this format regardless of preferences, use the dedicated command in the Script Console.
+
+```js
+app.commands.execute('psqlddl:controller-sql', { dataModelId: model._id })
+```
+
+Here `model` is the target ERDDataModel. Omit the options to export all eligible models. For separate scripts, pass `part: 'create'` or `part: 'drop'` to get `<model>_table_create.sql` or `<model>_table_drop.sql`. The returned object maps filenames to SQL text. Duplicate output names cause an error.
+
+The format follows [StarUML Controller](https://github.com/pontasan/staruml-controller/blob/1220856/ddl-generator.js), including schema qualification, reverse table drops, column types, individual unique constraints, FK indexes and trailing comments. The header preserves the Controller label and uses local time in YYYY/M/D H:mm:ss format. Only entities owned directly by a data model participate. Diagram-owned entities require the standard PostgreSQL export.
 
 ## Compatibility with 2.0.4g
 
@@ -23,26 +49,22 @@ Clear **Match 2.0.4g output** in Preferences for corrected output. The same opti
 
 To compare your own model, put one previous export in a dedicated folder. Run `node export.js project.mdj old-output --verify` with the same generation preferences. This read-only comparison checks relative filenames and every byte, including hidden files. Any difference exits with an error. The test hashes in `test/legacy-sha256.json` were collected with the unmodified extension at commit `7a44dd38eec53d6c3a5a0a29557d87255662032b` on StarUML 7.0.0.
 
-## Command line
+## Optional Node.js helper for multi-file exports
 
-[StarUML 8 extensions cannot access files or file dialogs](https://docs.staruml.io/developing-extensions/scripting-api/#limitations). The local helper uses the [StarUML CLI](https://docs.staruml.io/user-guide/cli-command-line-interface/#ejs) and the installed extension. Set `STARUML_CLI` to the executable if it differs from `/Applications/StarUML8.app/Contents/MacOS/StarUML` on macOS or `staruml` on PATH elsewhere. No npm packages are needed.
+The local helper uses the [StarUML CLI](https://docs.staruml.io/user-guide/cli-command-line-interface/#ejs) and the installed extension. On macOS the helper looks for `StarUML8.app` or `StarUML.app` in /Applications. Other systems use `staruml` on PATH. Set `STARUML_CLI` to specify the executable. No npm packages are needed.
 
-Run from the extension folder. CLI writes stop on existing files unless you append `--overwrite`.
+Run from the extension folder with Node.js 20+. Helper writes stop on existing files unless you append `--overwrite`.
 
 ```sh
 # One-time SQL export
 node export.js samples/employee_department.mdj ./sql --sql-only
-# Wait for Generate DDL files on this model, replacing matching SQL files
-node export.js samples/shop.mdj ./sql-shop --watch --overwrite
 # SQL and TypeScript
 node export.js samples/shop.mdj ./shop
 # Compare with an existing export
 node export.js samples/shop.mdj ./old-shop --verify
 ```
 
-Tools mode reads the local StarUML preferences file while the helper runs. The menu writes a timestamp and checksums for the selected project path and generated SQL to `psqlddl.lastSqlExport`. It stores no SQL or project text in that marker. The helper accepts paths only from its launch arguments. It ignores old requests and other projects. Unsaved edits that change the SQL cause a mismatch, so save before exporting. No network service or clipboard is used. The helper never executes SQL.
-
-In the Script Console, `app.commands.execute('psqlddl:sql')` returns just SQL. `app.commands.execute('psqlddl:export', {foreignKeyConstraint: false})` returns all outputs. Legacy calls that pass a destination path to `psqlddl:generate` must use the helper to write the files.
+In the Script Console, `app.commands.execute('psqlddl:sql')` returns just SQL. `app.commands.execute('psqlddl:export', {foreignKeyConstraint: false})` returns all outputs. The legacy `psqlddl:generate` command returns file contents in memory. The CLI handles disk writes.
 
 For corrected SQL in one call, use `app.commands.execute('psqlddl:sql', {legacyOutput: false})`. This leaves your preferences unchanged. Select the combined DDL by the data model name with spaces replaced by underscores and letters converted to lowercase. For example, `Order History` produces `order_history_ddl.sql`. Save only the matching entry next to the MDJ. Entities owned by a diagram have separate create and drop scripts.
 
@@ -54,7 +76,7 @@ Use TypeScript identifiers for entity and column names. The templates target the
 
 ## Development
 
-Edit `extension.js`, `generator.js` or `codegen-utils.js`, then run `npm run build` and `npm test`. Keep the generated `main.js` with the extension. The tests run without a StarUML session. To verify against StarUML itself, install the built extension and run both sample commands above in fresh output directories. Expect 10 files for the employee model and 17 for the shop model, including hidden files.
+Edit `extension.js`, `generator.js`, `controller.js` or `codegen-utils.js`, then run `npm run build` and `npm test`. Keep the generated `main.js` with the extension. The tests run without a StarUML session. To verify with StarUML, run the Controller example and check the generated SQL. With the optional helper, a full export of the employee model produces 10 files and the shop model produces 17, including hidden files.
 
 ## Generation rules
 

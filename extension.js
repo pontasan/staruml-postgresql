@@ -42,26 +42,14 @@ function exportFiles(options, project = app.project.getProject(), addTag = true)
 
 
 function exportSql(options) {
+  if (typeof options?.legacyOutput !== 'boolean' && app.preferences.get('psqlddl.gen.controllerOutput')) {
+    return controller.sql()
+  }
   const settings = { sqlOnly: true }
   if (typeof options?.legacyOutput === 'boolean') settings.legacyOutput = options.legacyOutput
   const files = exportFiles(settings, app.project.getProject(), false)
   if (!Object.keys(files).length) throw new Error('No SQL files generated. Check the database and table names.')
   return files
-}
-
-function requestSql() {
-  try {
-    const filename = app.project.getFilename()
-    if (!filename) throw new Error('Save your project as an MDJ file before exporting SQL.')
-    const files = exportSql()
-    const request = [Date.now(), codegen.fingerprint(filename.normalize()), codegen.sqlFingerprint(files)]
-    app.preferences.set(codegen.sqlRequestKey, request.join(':'))
-    app.toast.info('Requested ' + Object.keys(files).length + ' SQL files. Check Export.command for the result. Start it first in Tools mode.')
-    return true
-  } catch (error) {
-    app.toast.error(error.message)
-    return false
-  }
 }
 
 async function previewSql() {
@@ -77,12 +65,13 @@ async function previewSql() {
 
 function init() {
   app.commands.register('psqlddl:generate', (project, path, options) => {
-    if (!project && !path) return requestSql()
-    if (path) app.toast.warning('StarUML 8 returned file contents. Use export.js to save them.')
+    if (!project && !path) return exportSql(options)
+    if (path) app.toast.warning('No files saved. Use the StarUML CLI with controller-ddl.ejs to save Controller DDL.')
     return exportFiles(options, project || app.project.getProject())
-  }, 'PostgreSQL DDL: Generate DDL files')
+  }, 'PostgreSQL DDL: Generate in memory')
   app.commands.register('psqlddl:preview', previewSql, 'PostgreSQL DDL: Preview SQL')
   app.commands.register('psqlddl:sql', exportSql)
+  app.commands.register('psqlddl:controller-sql', controller.sql)
   app.commands.register('psqlddl:export', options => exportFiles(options))
   app.commands.register('psqlddl:configure', () => app.commands.execute('application:preferences', 'psqlddl'),
     'PostgreSQL DDL: Configure')
