@@ -1,5 +1,18 @@
 # PostgreSQL DDL and TypeScript for StarUML 8
 
+> [!WARNING]
+> **End of Maintenance — Please Migrate to [mermaid-forge](https://github.com/pontasan/mermaid-forge)**
+>
+> **This repository is no longer maintained.** Starting with StarUML v8, extensions are no longer permitted to read or write local files, ending support for extension-based file I/O workflows.
+>
+> We strongly recommend migrating to **[mermaid-forge](https://github.com/pontasan/mermaid-forge)** ([npm](https://www.npmjs.com/package/mermaid-forge)), which automatically converts existing StarUML (`.mdj`) project files into Mermaid (`.mmd`) ER diagrams and generates fully compatible SQL DDL (along with PDF/SVG diagrams) directly from Mermaid notation:
+>
+> ```sh
+> npm install -g mermaid-forge
+> mermaid-forge import model.mdj -o model.mmd
+> mermaid-forge ddl model.mmd -o data_model_ddl.sql
+> ```
+
 Generate PostgreSQL DDL from ERD models. Entities owned directly by a data model also produce TypeScript entities, value objects, converters and DAOs.
 
 ## Install
